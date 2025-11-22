@@ -1,0 +1,316 @@
+---
+# Playbook para configurar stack de monitoreo
+- name: Setup de Prometheus y Grafana para monitoreo
+  hosts: all
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    prometheus_version: "2.48.0"
+    webserver_ip: "192.168.56.15"
+    prometheus_arch_map:
+      x86_64: amd64
+      amd64: amd64
+      aarch64: arm64
+      arm64: arm64
+    prometheus_arch: "{{ prometheus_arch_map.get(ansible_architecture, 'amd64') }}"
+    prometheus_archive: "prometheus-{{ prometheus_version }}.linux-{{ prometheus_arch }}"
+    
+  tasks:
+    ## Preparación del sistema - Paquetes base
+    - name: Refrescar repositorios del sistema
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      register: apt_update
+      retries: 3
+      delay: 10
+      until: apt_update is success
+    
+    - name: Instalar herramientas del sistema necesarias
+      apt:
+        name:
+          - wget
+          - curl
+          - gnupg
+          - software-properties-common
+        state: present
+      register: apt_install
+      retries: 3
+      delay: 10
+      until: apt_install is success
+    
+    ## Configuración de Prometheus - Usuario y directorios
+    - name: Añadir usuario del sistema para Prometheus
+      user:
+        name: prometheus
+        shell: /bin/false
+        system: yes
+        create_home: no
+        state: present
+    
+    - name: Preparar estructura de carpetas de Prometheus
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: prometheus
+        group: prometheus
+        mode: '0755'
+      loop:
+        - /etc/prometheus
+        - /var/lib/prometheus
+    
+    ## Descarga e instalación de Prometheus
+    - name: Obtener paquete de Prometheus desde GitHub
+      get_url:
+        url: "https://github.com/prometheus/prometheus/releases/download/v{{ prometheus_version }}/{{ prometheus_archive }}.tar.gz"
+        dest: /tmp/prometheus.tar.gz
+        mode: '0644'
+        force: yes
+      register: download_prometheus
+      retries: 3
+      delay: 10
+      until: download_prometheus is success
+    
+    - name: Descomprimir archivos de Prometheus
+      unarchive:
+        src: /tmp/prometheus.tar.gz
+        dest: /tmp/
+        remote_src: yes
+        creates: "/tmp/{{ prometheus_archive }}"
+    
+    - name: Mover binarios al directorio del sistema
+      copy:
+        src: "/tmp/{{ prometheus_archive }}/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        mode: '0755'
+        remote_src: yes
+      loop:
+        - prometheus
+        - promtool
+    
+    - name: Copiar archivos de consola web
+      shell: |
+        cp -r /tmp/{{ prometheus_archive }}/consoles /etc/prometheus/ 2>/dev/null || true
+        cp -r /tmp/{{ prometheus_archive }}/console_libraries /etc/prometheus/ 2>/dev/null || true
+        chown -R prometheus:prometheus /etc/prometheus
+      args:
+        creates: /etc/prometheus/consoles
+    
+    ## Archivo de configuración principal de Prometheus
+    - name: Generar configuración YAML para Prometheus
+      copy:
+        content: |
+          global:
+            scrape_interval: 15s
+            evaluation_interval: 15s
+            external_labels:
+              monitor: 'dataexplorer'
+          
+          scrape_configs:
+            - job_name: 'prometheus'
+              static_configs:
+                - targets: ['localhost:9090']
+            
+            - job_name: 'node_exporter'
+              static_configs:
+                - targets: ['{{ webserver_ip }}:9100']
+              metrics_path: /metrics
+            
+            - job_name: 'nginx'
+              static_configs:
+                - targets: ['{{ webserver_ip }}:80']
+              metrics_path: /nginx_status
+        dest: /etc/prometheus/prometheus.yml
+        owner: prometheus
+        group: prometheus
+        mode: '0644'
+    
+    - name: Verificar sintaxis del archivo de configuración
+      command: /usr/local/bin/promtool check config /etc/prometheus/prometheus.yml
+      register: prometheus_check
+      changed_when: false
+    
+    - name: Imprimir validación de configuración
+      debug:
+        var: prometheus_check.stdout_lines
+    
+    ## Configurar servicio systemd de Prometheus
+    - name: Definir servicio systemd para Prometheus
+      copy:
+        content: |
+          [Unit]
+          Description=Prometheus Monitoring System
+          Documentation=https://prometheus.io/docs/introduction/overview/
+          Wants=network-online.target
+          After=network-online.target
+          
+          [Service]
+          Type=simple
+          User=prometheus
+          Group=prometheus
+          ExecStart=/usr/local/bin/prometheus \
+            --config.file=/etc/prometheus/prometheus.yml \
+            --storage.tsdb.path=/var/lib/prometheus/ \
+            --web.console.templates=/etc/prometheus/consoles \
+            --web.console.libraries=/etc/prometheus/console_libraries \
+            --web.listen-address=0.0.0.0:9090
+          
+          Restart=always
+          RestartSec=5
+          
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/prometheus.service
+        mode: '0644'
+    
+    - name: Actualizar configuración de systemd
+      systemd:
+        daemon_reload: yes
+    
+    - name: Activar e iniciar servicio Prometheus
+      systemd:
+        name: prometheus
+        state: started
+        enabled: yes
+    
+    - name: Aguardar disponibilidad del puerto de Prometheus
+      wait_for:
+        port: 9090
+        delay: 5
+        timeout: 60
+    
+    - name: Comprobar estado de salud de Prometheus
+      uri:
+        url: http://localhost:9090/-/healthy
+        method: GET
+        status_code: 200
+      register: prometheus_health
+      retries: 5
+      delay: 5
+      until: prometheus_health.status == 200
+    
+    ## Instalación de Grafana desde repositorio oficial
+    - name: Importar clave GPG del repositorio Grafana
+      apt_key:
+        url: https://apt.grafana.com/gpg.key
+        state: present
+      register: grafana_key
+      retries: 3
+      delay: 10
+      until: grafana_key is success
+    
+    - name: Añadir repositorio oficial de Grafana
+      apt_repository:
+        repo: "deb https://apt.grafana.com stable main"
+        state: present
+        filename: grafana
+    
+    - name: Refrescar lista de paquetes con nuevo repo
+      apt:
+        update_cache: yes
+    
+    - name: Instalar paquete Grafana
+      apt:
+        name: grafana
+        state: present
+      register: grafana_install
+      retries: 3
+      delay: 10
+      until: grafana_install is success
+    
+    ## Personalización de configuración de Grafana
+    - name: Ajustar parámetros en grafana.ini
+      lineinfile:
+        path: /etc/grafana/grafana.ini
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        state: present
+      loop:
+        - { regexp: '^;?http_addr =', line: 'http_addr = 0.0.0.0' }
+        - { regexp: '^;?http_port =', line: 'http_port = 3000' }
+      notify: Reiniciar Grafana
+    
+    - name: Activar e iniciar servicio de Grafana
+      systemd:
+        name: grafana-server
+        state: started
+        enabled: yes
+    
+    - name: Aguardar que Grafana esté escuchando
+      wait_for:
+        port: 3000
+        delay: 10
+        timeout: 120
+    
+    - name: Validar disponibilidad de API de Grafana
+      uri:
+        url: http://localhost:3000/api/health
+        method: GET
+        status_code: 200
+      register: grafana_health
+      retries: 10
+      delay: 5
+      until: grafana_health.status == 200
+    
+    ## Configuración automática del datasource en Grafana
+    - name: Registrar Prometheus como datasource predeterminado
+      uri:
+        url: http://localhost:3000/api/datasources
+        method: POST
+        user: admin
+        password: admin
+        force_basic_auth: yes
+        body_format: json
+        body:
+          name: "Prometheus"
+          type: "prometheus"
+          url: "http://localhost:9090"
+          access: "proxy"
+          isDefault: true
+        status_code: [200, 201, 409]
+      register: datasource_result
+      ignore_errors: yes
+    
+    - name: Eliminar archivos temporales de instalación
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/prometheus.tar.gz
+        - "/tmp/{{ prometheus_archive }}"
+    
+    ## Resumen de instalación y acceso
+    - name: Presentar resumen del sistema configurado
+      debug:
+        msg:
+          - "=========================================="
+          - "  MONITOREO INSTALADO CORRECTAMENTE      "
+          - "=========================================="
+          - ""
+          - "✓ Prometheus: http://localhost:9090"
+          - "  - IP interna: http://192.168.56.16:9090"
+          - "  - Status: {{ 'OK' if prometheus_health.status == 200 else 'ERROR' }}"
+          - ""
+          - "✓ Grafana: http://localhost:3000"
+          - "  - IP interna: http://192.168.56.16:3000"
+          - "  - Usuario: admin"
+          - "  - Contraseña: admin"
+          - "  - Status: {{ 'OK' if grafana_health.status == 200 else 'ERROR' }}"
+          - ""
+          - "✓ Datasource Prometheus configurado automáticamente"
+          - ""
+          - "Targets monitoreados:"
+          - "  - Prometheus (localhost:9090)"
+          - "  - Node Exporter ({{ webserver_ip }}:9100)"
+          - "  - Nginx Status ({{ webserver_ip }}:80)"
+          - ""
+          - "=========================================="
+          - "  Accede a Grafana y crea tu dashboard    "
+          - "=========================================="
+  
+  handlers:
+    - name: Reiniciar Grafana
+      systemd:
+        name: grafana-server
+        state: restarted

@@ -1,0 +1,367 @@
+---
+- name: Configurar servidor web Nginx con Node Exporter
+  hosts: all
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    node_exporter_version: "1.7.0"
+    node_exporter_arch_map:
+      x86_64: amd64
+      amd64: amd64
+      aarch64: arm64
+      arm64: arm64
+    node_exporter_arch: "{{ node_exporter_arch_map.get(ansible_architecture, 'amd64') }}"
+    node_exporter_package: "node_exporter-{{ node_exporter_version }}.linux-{{ node_exporter_arch }}"
+  
+  tasks:
+    ## Preparación inicial del sistema
+    - name: Refrescar índice de paquetes del sistema
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      register: apt_update
+      retries: 3
+      delay: 10
+      until: apt_update is success
+    
+    - name: Instalar software base requerido
+      apt:
+        name:
+          - nginx
+          - curl
+          - wget
+        state: present
+      register: apt_install
+      retries: 3
+      delay: 10
+      until: apt_install is success
+    
+    - name: Activar servicio web Nginx
+      systemd:
+        name: nginx
+        state: started
+        enabled: yes
+    
+    ## Despliegue del contenido web personalizado
+    - name: Generar página HTML del proyecto
+      copy:
+        content: |
+          <!DOCTYPE html>
+          <html lang="es">
+          <head>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <title>Data Explorer - Proyecto</title>
+              <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+              <style>
+                  * { margin: 0; padding: 0; box-sizing: border-box; }
+                  
+                  body {
+                      font-family: 'Inter', sans-serif;
+                      background: #0a0a0a;
+                      min-height: 100vh;
+                      display: flex;
+                      flex-direction: column;
+                      color: #fff;
+                      overflow-x: hidden;
+                  }
+
+                  .noise {
+                      position: fixed;
+                      top: 0;
+                      left: 0;
+                      width: 100%;
+                      height: 100%;
+                      pointer-events: none;
+                      opacity: 0.03;
+                      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)'/%3E%3C/svg%3E");
+                  }
+
+                  .gradient-orb {
+                      position: fixed;
+                      width: 600px;
+                      height: 600px;
+                      border-radius: 50%;
+                      filter: blur(120px);
+                      opacity: 0.15;
+                      pointer-events: none;
+                  }
+
+                  .orb-1 {
+                      top: -200px;
+                      right: -100px;
+                      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+                  }
+
+                  .orb-2 {
+                      bottom: -300px;
+                      left: -200px;
+                      background: linear-gradient(135deg, #06b6d4, #3b82f6);
+                  }
+
+                  main {
+                      flex: 1;
+                      display: flex;
+                      flex-direction: column;
+                      align-items: center;
+                      justify-content: center;
+                      padding: 60px 20px;
+                      position: relative;
+                      z-index: 1;
+                  }
+
+                  .tag {
+                      display: inline-block;
+                      padding: 8px 16px;
+                      background: rgba(99, 102, 241, 0.1);
+                      border: 1px solid rgba(99, 102, 241, 0.3);
+                      border-radius: 50px;
+                      font-size: 0.85rem;
+                      font-weight: 500;
+                      color: #a5b4fc;
+                      letter-spacing: 0.5px;
+                      margin-bottom: 30px;
+                  }
+
+                  h1 {
+                      font-size: clamp(3rem, 8vw, 6rem);
+                      font-weight: 700;
+                      letter-spacing: -2px;
+                      margin-bottom: 10px;
+                      background: linear-gradient(135deg, #fff 0%, #a5b4fc 50%, #6366f1 100%);
+                      -webkit-background-clip: text;
+                      -webkit-text-fill-color: transparent;
+                      background-clip: text;
+                  }
+
+                  h2 {
+                      font-size: clamp(1.2rem, 3vw, 1.8rem);
+                      font-weight: 300;
+                      color: #71717a;
+                      margin-bottom: 50px;
+                      letter-spacing: 4px;
+                      text-transform: uppercase;
+                  }
+
+                  .content {
+                      max-width: 700px;
+                      text-align: center;
+                  }
+
+                  .content p {
+                      font-size: 1.1rem;
+                      line-height: 1.9;
+                      color: #a1a1aa;
+                      margin-bottom: 20px;
+                  }
+
+                  .divider {
+                      width: 60px;
+                      height: 2px;
+                      background: linear-gradient(90deg, transparent, #6366f1, transparent);
+                      margin: 50px auto;
+                  }
+
+                  footer {
+                      padding: 40px 20px;
+                      text-align: center;
+                      border-top: 1px solid rgba(255,255,255,0.05);
+                      position: relative;
+                      z-index: 1;
+                  }
+
+                  .authors {
+                      font-size: 1rem;
+                      color: #52525b;
+                      font-weight: 400;
+                  }
+
+                  .authors span {
+                      color: #a1a1aa;
+                      font-weight: 600;
+                  }
+
+                  .dot {
+                      display: inline-block;
+                      margin: 0 15px;
+                      color: #6366f1;
+                  }
+              </style>
+          </head>
+          <body>
+              <div class="noise"></div>
+              <div class="gradient-orb orb-1"></div>
+              <div class="gradient-orb orb-2"></div>
+
+              <main>
+                  <span class="tag">Proyecto Final</span>
+                  <h1>DATA EXPLORER</h1>
+                  <h2>Sistemas Operativos</h2>
+                  
+                  <div class="content">
+                      <p>
+                          Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+                      </p>
+                      <p>
+                          Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
+                      </p>
+                  </div>
+
+                  <div class="divider"></div>
+              </main>
+
+              <footer>
+                  <p class="authors">
+                      <span>Sebastián Medina</span>
+                      <span class="dot">•</span>
+                      <span>Juan David Trujillo</span>
+                  </p>
+              </footer>
+          </body>
+          </html>
+        dest: /var/www/html/index.html
+        owner: www-data
+        group: www-data
+        mode: '0644'
+    
+    ## Instalación de Node Exporter para métricas del sistema
+    - name: Obtener paquete Node Exporter desde repositorio oficial
+      get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_package }}.tar.gz"
+        dest: /tmp/node_exporter.tar.gz
+        mode: '0644'
+        force: yes
+      register: download_node_exporter
+      retries: 3
+      delay: 10
+      until: download_node_exporter is success
+    
+    - name: Descomprimir archivo de Node Exporter
+      unarchive:
+        src: /tmp/node_exporter.tar.gz
+        dest: /tmp/
+        remote_src: yes
+        creates: "/tmp/{{ node_exporter_package }}/node_exporter"
+    
+    - name: Mover ejecutable a directorio del sistema
+      copy:
+        src: "/tmp/{{ node_exporter_package }}/node_exporter"
+        dest: /usr/local/bin/node_exporter
+        mode: '0755'
+        remote_src: yes
+    
+    - name: Añadir usuario del sistema para Node Exporter
+      user:
+        name: node_exporter
+        shell: /bin/false
+        system: yes
+        create_home: no
+        state: present
+    
+    ## Configuración del servicio Node Exporter
+    - name: Definir unidad systemd para Node Exporter
+      copy:
+        content: |
+          [Unit]
+          Description=Node Exporter
+          Documentation=https://prometheus.io/docs/guides/node-exporter/
+          Wants=network-online.target
+          After=network-online.target
+          
+          [Service]
+          Type=simple
+          User=node_exporter
+          Group=node_exporter
+          ExecStart=/usr/local/bin/node_exporter
+          Restart=always
+          RestartSec=5
+          
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/node_exporter.service
+        mode: '0644'
+    
+    - name: Actualizar configuración de systemd
+      systemd:
+        daemon_reload: yes
+    
+    - name: Habilitar e iniciar servicio Node Exporter
+      systemd:
+        name: node_exporter
+        state: started
+        enabled: yes
+    
+    ## Configuración avanzada de Nginx con endpoints de métricas
+    - name: Aplicar configuración personalizada de Nginx
+      copy:
+        content: |
+          server {
+              listen 80 default_server;
+              listen [::]:80 default_server;
+              server_name _;
+              
+              root /var/www/html;
+              index index.html;
+              
+              location / {
+                  try_files $uri $uri/ =404;
+              }
+              
+              location /metrics {
+                  proxy_pass http://127.0.0.1:9100/metrics;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              }
+              
+              location /nginx_status {
+                  stub_status on;
+                  access_log off;
+                  allow 127.0.0.1;
+                  allow 192.168.56.0/24;
+                  deny all;
+              }
+          }
+        dest: /etc/nginx/sites-available/default
+        mode: '0644'
+      notify: Reiniciar Nginx
+    
+    - name: Validar sintaxis de configuración Nginx
+      command: nginx -t
+      register: nginx_test
+      changed_when: false
+    
+    - name: Aplicar configuración reiniciando Nginx
+      systemd:
+        name: nginx
+        state: restarted
+    
+    - name: Aguardar disponibilidad de servicios en sus puertos
+      wait_for:
+        port: "{{ item }}"
+        delay: 2
+        timeout: 30
+      loop:
+        - 80
+        - 9100
+    
+    ## Información de acceso al servidor
+    - name: Presentar resumen de instalación
+      debug:
+        msg:
+          - "=========================================="
+          - "    WEBSERVER CONFIGURADO EXITOSAMENTE    "
+          - "=========================================="
+          - ""
+          - "Nginx: http://192.168.56.15 o http://localhost:8080"
+          - "Node Exporter: http://192.168.56.15:9100 o http://localhost:9100"
+          - ""
+          - "Página de métricas: http://localhost:8080/metrics"
+          - "=========================================="
+  
+  handlers:
+    - name: Reiniciar Nginx
+      systemd:
+        name: nginx
+        state: restarted

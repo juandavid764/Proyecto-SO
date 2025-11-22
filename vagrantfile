@@ -1,0 +1,116 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+
+# Configuración de Vagrant para el proyecto Data Explorer
+# Este archivo define dos máquinas virtuales:
+# - servidor: Ejecuta el servidor web Nginx con Node Exporter
+# - monitor: Ejecuta Prometheus y Grafana para monitoreo
+
+Vagrant.configure("2") do |config|
+
+  # ========================================
+  # MÁQUINA VIRTUAL: SERVIDOR WEB
+  # ========================================
+  # Esta VM aloja el servidor web Nginx y exporta métricas del sistema
+  config.vm.define "servidor" do |web|
+    # Imagen base: Ubuntu 22.04 LTS de Bento
+    web.vm.box = "bento/ubuntu-22.04"
+    
+    # Nombre de host dentro de la VM
+    web.vm.hostname = "servidor"
+
+    # Configuración de red
+    # Red privada con IP estática para comunicación entre VMs
+    web.vm.network "private_network", ip: "192.168.56.15"
+    
+    # Puerto 80 (HTTP) del servidor web mapeado al puerto 8080 del host
+    web.vm.network "forwarded_port", guest: 80, host: 8080, host_ip: "127.0.0.1"
+    
+    # Puerto 9100 (Node Exporter) para recolección de métricas del sistema
+    web.vm.network "forwarded_port", guest: 9100, host: 9100, host_ip: "127.0.0.1"
+
+    # Configuración de recursos de VirtualBox
+    web.vm.provider "virtualbox" do |vb|
+      # Nombre descriptivo de la VM en VirtualBox
+      vb.name = "DataExplorer-servidor"
+      
+      # Asignación de 1GB de RAM
+      vb.memory = "1024"
+      
+      # Asignación de 2 núcleos de CPU
+      vb.cpus = 2
+    end
+
+    # Aprovisionamiento con Ansible
+    # Ejecuta el playbook que instala y configura Nginx y Node Exporter
+    web.vm.provision "ansible_local" do |ansible|
+      ansible.playbook = "server.yml"
+      ansible.compatibility_mode = "2.0"
+    end
+  end
+
+  # ========================================
+  # MÁQUINA VIRTUAL: SERVIDOR DE MONITOREO
+  # ========================================
+  # Esta VM aloja Prometheus (para recolección de métricas) y Grafana (para visualización)
+  config.vm.define "monitor" do |monitor|
+    # Imagen base: Ubuntu 22.04 LTS de Bento
+    monitor.vm.box = "bento/ubuntu-22.04"
+    
+    # Nombre de host dentro de la VM
+    monitor.vm.hostname = "monitor"
+
+    # Configuración de red
+    # Red privada con IP estática para comunicación con el servidor web
+    monitor.vm.network "private_network", ip: "192.168.56.16"
+    
+    # Puerto 9090 (Prometheus) para acceder a la interfaz web de Prometheus
+    monitor.vm.network "forwarded_port", guest: 9090, host: 9090, host_ip: "127.0.0.1"
+    
+    # Puerto 3000 (Grafana) para acceder a los dashboards de visualización
+    monitor.vm.network "forwarded_port", guest: 3000, host: 3000, host_ip: "127.0.0.1"
+
+    # Configuración de recursos de VirtualBox
+    monitor.vm.provider "virtualbox" do |vb|
+      # Nombre descriptivo de la VM en VirtualBox
+      vb.name = "DataExplorer-monitor"
+      
+      # Asignación de 2GB de RAM (Prometheus y Grafana requieren más recursos)
+      vb.memory = "2048"
+      
+      # Asignación de 2 núcleos de CPU
+      vb.cpus = 2
+    end
+
+    # Aprovisionamiento con Ansible
+    # Ejecuta el playbook que instala y configura Prometheus, Grafana y los dashboards
+    monitor.vm.provision "ansible_local" do |ansible|
+      ansible.playbook = "monitor.yml"
+      ansible.compatibility_mode = "2.0"
+    end
+  end
+
+end
+
+# ========================================
+# NOTAS DE USO:
+# ========================================
+# Para iniciar el entorno:
+#   vagrant up
+#
+# Para acceder a los servicios:
+#   - Servidor Web:       http://localhost:8080
+#   - Prometheus:         http://localhost:9090
+#   - Grafana:            http://localhost:3000 (usuario: admin, contraseña: admin)
+#   - Node Exporter:      http://localhost:9100/metrics
+#
+# Para conectarse a las VMs:
+#   vagrant ssh servidor
+#   vagrant ssh monitor
+#
+# Para detener las VMs:
+#   vagrant halt
+#
+# Para destruir las VMs:
+#   vagrant destroy
+# ========================================
